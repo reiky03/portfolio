@@ -943,7 +943,7 @@ async function initApp() {
 
   // 1. Instant Cache-First startup (0ms render from memory/sessionStorage)
   let cachedData = null;
-  const CACHE_KEY = 'teleshorts_videos_cache_v5.5.7';
+  const CACHE_KEY = 'teleshorts_videos_cache_v5.5.8';
   try {
     sessionStorage.removeItem('teleshorts_videos_cache');
     sessionStorage.removeItem('teleshorts_videos_cache_v5.4.0');
@@ -954,6 +954,7 @@ async function initApp() {
     sessionStorage.removeItem('teleshorts_videos_cache_v5.5.4');
     sessionStorage.removeItem('teleshorts_videos_cache_v5.5.5');
     sessionStorage.removeItem('teleshorts_videos_cache_v5.5.6');
+    sessionStorage.removeItem('teleshorts_videos_cache_v5.5.7');
     const raw = sessionStorage.getItem(CACHE_KEY);
     if (raw) cachedData = JSON.parse(raw);
   } catch (e) {}
@@ -967,7 +968,7 @@ async function initApp() {
 
   // 2. Fetch fresh videos.json with cache buster
   try {
-    const resVideos = await fetch(`videos.json?v=5.5.7&t=${Date.now()}`, { cache: 'no-cache' }).catch(e => {
+    const resVideos = await fetch(`videos.json?v=5.5.8&t=${Date.now()}`, { cache: 'no-cache' }).catch(e => {
       console.warn('videos.json fetch error:', e);
       return null;
     });
@@ -4107,6 +4108,7 @@ function renderDrawerTopics() {
   allTopics.forEach(topic => {
     const isSelected = topic.id === currentTopicId;
     const isIqoo = topic.device === 'iQOO' || /iqoo/i.test(topic.name || '');
+    const isXiaomi = topic.device === 'Xiaomi' || /xiaomi/i.test(topic.name || '');
     const btn = document.createElement('button');
     btn.className = `w-full flex items-center justify-between p-3.5 rounded-2xl border transition-all text-left ${
       isSelected
@@ -4114,11 +4116,18 @@ function renderDrawerTopics() {
         : 'bg-zinc-900/60 border-zinc-800 text-zinc-300 hover:bg-zinc-800'
     }`;
 
-    const topicIcon = topic.id === 0 ? 'flame' : (isIqoo ? 'smartphone' : 'folder-heart');
+    const topicIcon = topic.id === 0 ? 'flame' : ((isIqoo || isXiaomi) ? 'smartphone' : 'folder-heart');
+    const iconContainerClass = isSelected
+      ? 'bg-rose-500 text-white'
+      : (isIqoo
+          ? 'bg-emerald-950/70 text-emerald-400 border border-emerald-700/40'
+          : (isXiaomi
+              ? 'bg-orange-950/70 text-orange-400 border border-orange-700/40'
+              : 'bg-zinc-800 text-zinc-400'));
 
     btn.innerHTML = `
       <div class="flex items-center gap-3">
-        <div class="w-9 h-9 rounded-xl flex items-center justify-center ${isSelected ? 'bg-rose-500 text-white' : (isIqoo ? 'bg-emerald-950/70 text-emerald-400 border border-emerald-700/40' : 'bg-zinc-800 text-zinc-400')}">
+        <div class="w-9 h-9 rounded-xl flex items-center justify-center ${iconContainerClass}">
           ${iconSvg(topicIcon, 'w-4 h-4')}
         </div>
         <div>
