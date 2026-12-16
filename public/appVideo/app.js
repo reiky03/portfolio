@@ -2596,33 +2596,7 @@ function syncDramaSlideSources(centerIdx) {
     }
   }
 
-  // 2. Preload next episode with 'auto' for instant 0ms swipe transition (dist === 1)
-  if (centerIdx + 1 < total) {
-    const nextSlide = slides[centerIdx + 1];
-    const nextVideo = nextSlide?.querySelector('video');
-    if (nextVideo && nextVideo.dataset.src) {
-      if (!nextVideo.getAttribute('src')) {
-        nextVideo.src = nextVideo.dataset.src;
-      }
-      nextVideo.preload = 'auto';
-      hydratedDramaSlideIndices.add(centerIdx + 1);
-    }
-  }
-
-  // 3. Keep previous episode ready for instant scroll-back (dist === -1)
-  if (centerIdx - 1 >= 0) {
-    const prevSlide = slides[centerIdx - 1];
-    const prevVideo = prevSlide?.querySelector('video');
-    if (prevVideo && prevVideo.dataset.src) {
-      if (!prevVideo.getAttribute('src')) {
-        prevVideo.src = prevVideo.dataset.src;
-      }
-      prevVideo.preload = 'metadata';
-      hydratedDramaSlideIndices.add(centerIdx - 1);
-    }
-  }
-
-  // 4. Safely unbind hardware decoders on distant slides in O(1) via tracked set
+  // Release distant decoders; inactive episodes keep only their data-src.
   for (const idx of hydratedDramaSlideIndices) {
     if (Math.abs(idx - centerIdx) > 2) {
       const s = slides[idx];
@@ -2973,22 +2947,6 @@ function setupDramaSlideGestures(slide, drama, ep, idx) {
         timeTotalEl.textContent = formatTime(video.duration);
       }
 
-      // Proactive Preload: Saat episode sudah ditonton > 15% atau > 1.5s, buffer episode berikutnya agar 0ms delay saat swipe
-      if ((cur > 1.5 || (dur > 3 && (cur / dur) > 0.15)) && idx < drama.episodes.length - 1) {
-        const nextSlide = dramaEpisodesReel.children[idx + 1];
-        if (nextSlide) {
-          const nextVid = nextSlide.querySelector('video');
-          if (nextVid && nextVid.dataset.src) {
-            if (!nextVid.getAttribute('src')) {
-              nextVid.src = nextVid.dataset.src;
-            }
-            if (nextVid.preload !== 'auto') {
-              nextVid.preload = 'auto';
-            }
-            hydratedDramaSlideIndices.add(idx + 1);
-          }
-        }
-      }
     });
 
     video.addEventListener('play', () => {
@@ -3595,33 +3553,6 @@ function openLandscapeTheater(drama, startEpIdx = 0, startTime = 0) {
   playLandscapeEpisode(startEpIdx, startTime);
 }
 
-let landscapePreloadVideo = null;
-
-function preloadNextLandscapeEpisode(epIdx) {
-  if (!currentLandscapeDrama) return;
-  const nextEp = currentLandscapeDrama.episodes[epIdx + 1];
-  if (!nextEp) return;
-  if (!landscapePreloadVideo) {
-    landscapePreloadVideo = document.createElement('video');
-    landscapePreloadVideo.preload = 'none';
-    landscapePreloadVideo.muted = true;
-    landscapePreloadVideo.playsInline = true;
-    landscapePreloadVideo.style.position = 'absolute';
-    landscapePreloadVideo.style.width = '1px';
-    landscapePreloadVideo.style.height = '1px';
-    landscapePreloadVideo.style.opacity = '0';
-    landscapePreloadVideo.style.pointerEvents = 'none';
-    landscapePreloadVideo.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(landscapePreloadVideo);
-  }
-  const nextSrc = getStreamProxyUrl(nextEp.gdrive_file_id, nextEp.video_url);
-  if (landscapePreloadVideo.src !== nextSrc) {
-    landscapePreloadVideo.src = nextSrc;
-    landscapePreloadVideo.preload = 'auto';
-  }
-  window.landscapePreloadVideo = landscapePreloadVideo;
-}
-
 function playLandscapeEpisode(epIdx, startTime = 0) {
   if (!currentLandscapeDrama) return;
   pauseAllVideosExcept(landscapeVideo);
@@ -3723,11 +3654,6 @@ function closeLandscapeTheater() {
     landscapeVideo.pause();
     landscapeVideo.removeAttribute('src');
     landscapeVideo.load();
-  }
-  if (landscapePreloadVideo) {
-    landscapePreloadVideo.pause();
-    landscapePreloadVideo.removeAttribute('src');
-    landscapePreloadVideo.load();
   }
 
   dramaLandscapeTheater.classList.add('hidden');
@@ -4789,6 +4715,62 @@ function renderCurrentComicChapter() {
   }
 }
 
+function mountWebtoonPage(pageWrapper) {
+  if (pageWrapper.querySelector('img')) return;
+  const idx = Number(pageWrapper.dataset.pageIndex);
+  const pageId = pageWrapper.dataset.pageId;
+  const imgUrl = `https://lh3.googleusercontent.com/d/${pageId}=w1200`;
+  const fallbackUrl = `https://drive.google.com/thumbnail?id=${pageId}&sz=w1200`;
+
+  const skeleton = document.createElement('div');
+  skeleton.className = 'w-full max-w-[480px] h-[320px] rounded-xl bg-zinc-900/60 border border-zinc-800/40 flex flex-col items-center justify-center text-zinc-500 animate-pulse transition-opacity';
+  skeleton.innerHTML = `
+    <div class="w-7 h-7 rounded-full border-2 border-emerald-500/30 border-t-emerald-500 animate-spin mb-2"></div>
+    <span class="text-[11px] font-mono font-medium text-zinc-400">Memuat Halaman ${idx + 1}...</span>
+  `;
+  pageWrapper.appendChild(skeleton);
+
+  const img = document.createElement('img');
+  img.className = 'max-w-full h-auto object-contain select-none transition-opacity duration-200 opacity-0 shadow-md';
+  img.referrerPolicy = 'no-referrer';
+  img.alt = `Halaman ${idx + 1}`;
+  img.decoding = 'async';
+  img.loading = idx < 2 ? 'eager' : 'lazy';
+  img.onload = () => {
+    if (!img.isConnected) return;
+    skeleton.remove();
+    pageWrapper.classList.remove('min-h-[320px]');
+    pageWrapper.style.minHeight = '';
+    img.classList.remove('opacity-0');
+    img.classList.add('opacity-100');
+  };
+  img.onerror = () => {
+    if (!img.isConnected) return;
+    if (img.src !== fallbackUrl) {
+      img.src = fallbackUrl;
+      return;
+    }
+    skeleton.classList.remove('animate-pulse');
+    skeleton.innerHTML = `
+      <div class="flex flex-col items-center justify-center p-3 text-center">
+        <span class="text-[11px] text-zinc-400 font-medium mb-2">Halaman ${idx + 1} belum termuat</span>
+        <button type="button" class="btn-retry-page px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[10px] font-bold border border-zinc-700/60 active:scale-95 transition-all flex items-center gap-1.5 shadow-sm">
+          <span>Muat Ulang</span>
+          <svg class="w-3 h-3 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+      </div>
+    `;
+    skeleton.querySelector('.btn-retry-page').onclick = event => {
+      event.stopPropagation();
+      skeleton.classList.add('animate-pulse');
+      skeleton.innerHTML = `<div class="w-7 h-7 rounded-full border-2 border-emerald-500/30 border-t-emerald-500 animate-spin mb-2"></div><span class="text-[11px] font-mono font-medium text-zinc-400">Memuat Halaman ${idx + 1}...</span>`;
+      img.src = `${imgUrl}&retry=${Date.now()}`;
+    };
+  };
+  pageWrapper.appendChild(img);
+  img.src = imgUrl;
+}
+
 function renderWebtoonPages(pages) {
   if (!comicWebtoonContainer) return;
   if (comicSwapContainer) comicSwapContainer.classList.add('hidden');
@@ -4801,23 +4783,22 @@ function renderWebtoonPages(pages) {
     comicWebtoonObserver = null;
   }
 
-  // Progressive IntersectionObserver: only loads images within 1000px of container viewport
+  // Keep only nearby images mounted, so long chapters do not retain hundreds of decoded pages.
   if ('IntersectionObserver' in window) {
-    comicWebtoonObserver = new IntersectionObserver((entries, obs) => {
+    comicWebtoonObserver = new IntersectionObserver((entries) => {
       entries.forEach(entry => {
+        const wrapper = entry.target;
         if (entry.isIntersecting) {
-          const wrapper = entry.target;
-          const targetImg = wrapper.querySelector('img[data-src]');
-          if (targetImg) {
-            targetImg.src = targetImg.dataset.src;
-            targetImg.removeAttribute('data-src');
-          }
-          obs.unobserve(wrapper);
+          mountWebtoonPage(wrapper);
+        } else if (wrapper.querySelector('img')) {
+          wrapper.style.minHeight = `${Math.max(320, Math.round(wrapper.getBoundingClientRect().height))}px`;
+          wrapper.replaceChildren();
+          wrapper.classList.add('min-h-[320px]');
         }
       });
     }, {
       root: comicWebtoonContainer,
-      rootMargin: '1000px 0px 1000px 0px'
+      rootMargin: '600px 0px 600px 0px'
     });
   }
 
@@ -4830,75 +4811,9 @@ function renderWebtoonPages(pages) {
     pageWrapper.style.contentVisibility = 'auto';
     pageWrapper.style.containIntrinsicSize = '720px 800px';
     pageWrapper.dataset.pageIndex = String(idx);
-
-    const imgUrl = `https://lh3.googleusercontent.com/d/${pageId}=w1200`;
-    const fallbackUrl = `https://drive.google.com/thumbnail?id=${pageId}&sz=w1200`;
-
-    // Visual placeholder while image is fetching
-    const skeleton = document.createElement('div');
-    skeleton.className = 'w-full max-w-[480px] h-[320px] rounded-xl bg-zinc-900/60 border border-zinc-800/40 flex flex-col items-center justify-center text-zinc-500 animate-pulse transition-opacity';
-    skeleton.innerHTML = `
-      <div class="w-7 h-7 rounded-full border-2 border-emerald-500/30 border-t-emerald-500 animate-spin mb-2"></div>
-      <span class="text-[11px] font-mono font-medium text-zinc-400">Memuat Halaman ${idx + 1}...</span>
-    `;
-    pageWrapper.appendChild(skeleton);
-
-    const img = document.createElement('img');
-    img.className = 'max-w-full h-auto object-contain select-none transition-opacity duration-200 opacity-0 shadow-md';
-    img.referrerPolicy = 'no-referrer';
-    img.alt = `Halaman ${idx + 1}`;
-    img.decoding = 'async';
-
-    // First 2 pages load eagerly, rest are lazy-loaded via IntersectionObserver
-    if (idx < 2 || !comicWebtoonObserver) {
-      img.loading = idx < 2 ? 'eager' : 'lazy';
-      img.src = imgUrl;
-    } else {
-      img.loading = 'lazy';
-      img.dataset.src = imgUrl;
-    }
-
-    img.onload = () => {
-      skeleton.remove();
-      pageWrapper.classList.remove('min-h-[320px]');
-      img.classList.remove('opacity-0');
-      img.classList.add('opacity-100');
-    };
-
-    img.onerror = () => {
-      const curSrc = img.src || img.dataset.src;
-      if (curSrc !== fallbackUrl) {
-        img.src = fallbackUrl;
-      } else {
-        skeleton.classList.remove('animate-pulse');
-        skeleton.innerHTML = `
-          <div class="flex flex-col items-center justify-center p-3 text-center">
-            <span class="text-[11px] text-zinc-400 font-medium mb-2">Halaman ${idx + 1} belum termuat</span>
-            <button type="button" class="btn-retry-page px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[10px] font-bold border border-zinc-700/60 active:scale-95 transition-all flex items-center gap-1.5 shadow-sm">
-              <span>Muat Ulang</span>
-              <svg class="w-3 h-3 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-            </button>
-          </div>
-        `;
-        const retryBtn = skeleton.querySelector('.btn-retry-page');
-        if (retryBtn) {
-          retryBtn.onclick = (e) => {
-            e.stopPropagation();
-            skeleton.classList.add('animate-pulse');
-            skeleton.innerHTML = `
-              <div class="w-7 h-7 rounded-full border-2 border-emerald-500/30 border-t-emerald-500 animate-spin mb-2"></div>
-              <span class="text-[11px] font-mono font-medium text-zinc-400">Memuat Halaman ${idx + 1}...</span>
-            `;
-            img.src = `${imgUrl}&retry=${Date.now()}`;
-          };
-        }
-      }
-    };
-
-    pageWrapper.appendChild(img);
-    if (comicWebtoonObserver && idx >= 2) {
-      comicWebtoonObserver.observe(pageWrapper);
-    }
+    pageWrapper.dataset.pageId = pageId;
+    if (idx < 2 || !comicWebtoonObserver) mountWebtoonPage(pageWrapper);
+    comicWebtoonObserver?.observe(pageWrapper);
     frag.appendChild(pageWrapper);
   });
 
@@ -4976,24 +4891,15 @@ function onComicWebtoonScroll() {
     else if (scrollH > clientH + 120 && scrollTop + clientH >= scrollH - 30) {
       activeIdx = pages.length - 1;
     }
-    // In-between: calculate based on maximum visible height in container viewport
+    // In-between: binary search page bounds rather than measuring every page on each scroll.
     else {
       const cRect = comicWebtoonContainer.getBoundingClientRect();
-      let maxVisible = -1;
-      let bestIdx = 0;
-
-      for (let i = 0; i < pages.length; i++) {
-        const r = pages[i].getBoundingClientRect();
-        const visibleTop = Math.max(cRect.top, r.top);
-        const visibleBottom = Math.min(cRect.bottom, r.bottom);
-        const visibleH = Math.max(0, visibleBottom - visibleTop);
-
-        if (visibleH > maxVisible) {
-          maxVisible = visibleH;
-          bestIdx = i;
-        }
-      }
-      activeIdx = bestIdx;
+      const readingLine = cRect.top + Math.min(80, clientH * 0.2);
+      activeIdx = window.AppVideoPerformance.findVisiblePage(
+        pages.length,
+        index => pages[index].getBoundingClientRect().bottom,
+        readingLine
+      );
     }
 
     if (activeIdx !== currentComicPageIndex && activeIdx >= 0 && activeIdx < pages.length) {
@@ -6662,10 +6568,6 @@ function setupEvents() {
           landscapeTimeTotal.textContent = formatTime(dur);
         }
 
-        // Proactive Preload: Saat episode landscape sudah berjalan > 15% atau > 1.5s, buffer episode berikutnya
-        if ((cur > 1.5 || (dur > 3 && (cur / dur) > 0.15)) && currentLandscapeDrama && currentLandscapeEpIndex < currentLandscapeDrama.episodes.length - 1) {
-          preloadNextLandscapeEpisode(currentLandscapeEpIndex);
-        }
       });
     }
   }
