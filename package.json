@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
+    "build:appvideo-css": "tailwindcss -c tailwind.appvideo.config.cjs -i src/appvideo-tailwind.css -o public/appVideo/tailwind.css --minify",
+    "prebuild": "npm run build:appvideo-css",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0"
   },
@@ -17,6 +19,7 @@
     "@types/react": "^19.1.13",
     "@types/react-dom": "^19.1.9",
     "@vitejs/plugin-react": "^5.0.4",
+    "tailwindcss": "3.4.17",
     "typescript": "~5.9.3",
     "vite": "^7.1.7"
   }

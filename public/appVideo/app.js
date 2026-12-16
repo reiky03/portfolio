@@ -1002,9 +1002,9 @@ async function initApp() {
     allAdultVideos = cachedData.adult_videos || [];
   }
 
-  // 2. Fetch fresh videos.json with cache buster
+  // Revalidate a stable catalog URL so repeat visits can reuse cached bytes.
   try {
-    const resVideos = await fetch(`videos.json?v=5.5.8&t=${Date.now()}`, { cache: 'no-cache' }).catch(e => {
+    const resVideos = await fetch('videos.json?v=5.5.8', { cache: 'no-cache' }).catch(e => {
       console.warn('videos.json fetch error:', e);
       return null;
     });
@@ -1106,7 +1106,6 @@ async function initApp() {
     filterAndRenderDramas();
     filterAndRenderAdult18();
     renderComicAuthorPills();
-    filterAndRenderComics();
     if (activeView === 'profile') renderProfileContent();
   }, 0);
 }
@@ -4184,13 +4183,13 @@ function closeComicSortSheet() {
   comicSortSheet?.classList.add('hidden');
 }
 
-let isComicsLoading = false;
 let comicsLoaded = false;
+let comicsLoadPromise = null;
 
 async function ensureComicsLoaded() {
   if (comicsLoaded) return;
-  if (isComicsLoading) return;
-  isComicsLoading = true;
+  if (comicsLoadPromise) return comicsLoadPromise;
+  if (comicCountLabel) comicCountLabel.textContent = 'Memuat...';
   if (comicListGrid) {
     comicListGrid.innerHTML = `
       <div class="col-span-2 py-16 flex flex-col items-center justify-center text-center">
@@ -4199,20 +4198,27 @@ async function ensureComicsLoaded() {
       </div>
     `;
   }
-  try {
-    const res = await fetch('comics.json?v=4.4.1');
-    if (res && res.ok) {
+  comicsLoadPromise = (async () => {
+    try {
+      const res = await fetch('comics.json?v=4.4.1');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       allComics = await res.json();
       window.allComics = allComics;
       comicsLoaded = true;
+      renderComicAuthorPills();
+      filterAndRenderComics();
+    } catch (err) {
+      console.warn('Gagal memuat komik:', err);
+      if (comicCountLabel) comicCountLabel.textContent = 'Gagal dimuat';
+      if (comicListGrid) {
+        comicListGrid.innerHTML = '<div class="col-span-2 py-16 text-center text-zinc-400"><p class="text-sm font-semibold">Katalog komik gagal dimuat</p><button type="button" id="retry-comics-btn" class="mt-4 min-h-11 px-4 rounded-xl bg-emerald-600 text-white font-semibold">Coba Lagi</button></div>';
+        comicListGrid.querySelector('#retry-comics-btn')?.addEventListener('click', () => ensureComicsLoaded());
+      }
+    } finally {
+      comicsLoadPromise = null;
     }
-  } catch (err) {
-    console.warn('Gagal memuat komik:', err);
-  } finally {
-    isComicsLoading = false;
-    renderComicAuthorPills();
-    filterAndRenderComics();
-  }
+  })();
+  return comicsLoadPromise;
 }
 
 function renderComicAuthorPills() {
@@ -5244,9 +5250,13 @@ function closeHistorySheet() {
   historyTrigger = null;
 }
 
-function openHistorySheet(kind, trigger) {
+async function openHistorySheet(kind, trigger) {
   const names = { drama: 'Riwayat Drama', adult18: 'Riwayat 18+', comic: 'Riwayat Komik' };
   if (!names[kind] || !historySheet || !historyList) return;
+  if (kind === 'comic' && !comicsLoaded) {
+    await ensureComicsLoaded();
+    if (!comicsLoaded || activeView !== 'comic') return;
+  }
   historyTrigger = trigger;
   historyTitle.textContent = names[kind];
   historyList.innerHTML = '';

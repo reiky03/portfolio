@@ -1,4 +1,4 @@
-const CACHE_NAME = 'teleshorts-pwa-v1.0.4';
+const CACHE_NAME = 'teleshorts-pwa-v1.0.5';
 const OFFLINE_URL = 'offline.html';
 
 const APP_SHELL = [
@@ -95,17 +95,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 5. App assets (JS, CSS, icons, posters) -> Stale-while-revalidate or Network first
-  // For app.js: Network first to ensure latest player/streaming fixes, fallback to cache
-  if (url.pathname.endsWith('app.js')) {
+  // Keep the app and catalog fresh, with the last copy available offline.
+  if (url.pathname.endsWith('app.js') || url.pathname.endsWith('videos.json')) {
     event.respondWith(
       fetch(req)
-        .then((response) => {
-          if (response && response.status === 200) {
+        .then(async (response) => {
+          if (response && response.ok) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+            return response;
           }
-          return response;
+          return (await caches.match(req)) || response;
         })
         .catch(() => caches.match(req))
     );

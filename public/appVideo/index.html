@@ -22,11 +22,10 @@
   <!-- Telegram WebApp SDK -->
   <script src="https://telegram.org/js/telegram-web-app.js" async></script>
   
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="tailwind.css?v=5.5.12">
   
   <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://unpkg.com/lucide@1.92.0/dist/umd/lucide.min.js" defer></script>
   
   <style>
     * {
@@ -481,7 +480,7 @@
         <div class="flex items-center gap-2 min-w-0">
           <i data-lucide="book-open" class="w-4 h-4 text-emerald-400 shrink-0"></i>
           <h2 class="font-bold text-sm text-white truncate">Koleksi Komik</h2>
-          <span id="comic-count-label" class="hidden min-[360px]:inline text-[10px] text-emerald-300 font-mono bg-emerald-950/60 border border-emerald-800/60 px-2 py-0.5 rounded-full shrink-0">230 Komik</span>
+          <span id="comic-count-label" class="hidden min-[360px]:inline text-[10px] text-emerald-300 font-mono bg-emerald-950/60 border border-emerald-800/60 px-2 py-0.5 rounded-full shrink-0">Komik</span>
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0">
@@ -1527,6 +1526,6 @@
 
   <script src="history-store.js?v=5.5.9"></script>
   <script src="performance-utils.js?v=5.5.10"></script>
-  <script src="app.js?v=5.5.11"></script>
+  <script src="app.js?v=5.5.12"></script>
 </body>
 </html>
