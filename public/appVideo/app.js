@@ -218,6 +218,42 @@ let allVideos = [];
 let allTopics = [];
 let allDramas = [];
 let allAdultVideos = [];
+const HISTORY_STORAGE_KEY = 'teleshorts_history_v1';
+let historyEntries = [];
+try {
+  historyEntries = window.AppVideoHistory.sanitize(JSON.parse(localStorage.getItem(HISTORY_STORAGE_KEY) || '[]'));
+} catch (e) {}
+const lastHistoryWrite = new Map();
+
+function saveHistory(entry, force = false) {
+  if (!entry?.id) return;
+  const key = `${entry.kind}:${entry.id}`;
+  const previous = historyEntries.find(item => item.kind === entry.kind && item.id === entry.id);
+  const positionChanged = entry.kind === 'comic'
+    ? previous?.chapterIndex !== entry.chapterIndex || previous?.pageIndex !== entry.pageIndex
+    : previous?.episodeIndex !== entry.episodeIndex;
+  const now = Date.now();
+  if (!force && !positionChanged && now - (lastHistoryWrite.get(key) || 0) < 10000) return;
+  historyEntries = window.AppVideoHistory.upsert(historyEntries, entry, now);
+  lastHistoryWrite.set(key, now);
+  localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(historyEntries));
+  queueCloudSync();
+}
+
+function saveVideoHistory(drama, episodeIndex, timeSec = 0, force = false) {
+  if (!drama) return;
+  saveHistory({
+    kind: isAdult18Item(drama) ? 'adult18' : 'drama',
+    id: drama.id,
+    episodeIndex,
+    timeSec: Number.isFinite(timeSec) ? timeSec : 0
+  }, force);
+}
+
+function saveComicHistory(force = false) {
+  if (!activeComic) return;
+  saveHistory({ kind: 'comic', id: activeComic.id, chapterIndex: currentComicChapterIndex, pageIndex: currentComicPageIndex }, force);
+}
 let currentTopicId = 0;
 let isTopicShuffled = localStorage.getItem('teleshorts_topic_shuffle') !== '0';
 
@@ -2469,10 +2505,11 @@ function renderModalEpisodes(drm, jumpBatchIdx = null) {
 // ============================================================
 // 3. DRAMABOX VERTICAL EPISODE REEL PLAYER (SCROLL = GANTI EPISODE!)
 // ============================================================
-function openDramaReel(drama, startEpIndex = 0) {
+function openDramaReel(drama, startEpIndex = 0, startTime = 0) {
   triggerHaptic('success');
   currentPlayingDrama = drama;
   currentReelEpisodeIndex = startEpIndex;
+  saveVideoHistory(drama, startEpIndex, startTime, true);
 
   // Pause semua video di Shorts, landscape, dll agar suara tidak tabrakan
   pauseAllVideosExcept(null);
@@ -2511,6 +2548,11 @@ function openDramaReel(drama, startEpIndex = 0) {
       activeSlide.scrollIntoView({ behavior: 'auto' });
       const video = activeSlide.querySelector('video');
       if (video) {
+        if (startTime > 0) {
+          video.addEventListener('loadedmetadata', () => {
+            if (Number.isFinite(video.duration) && startTime < video.duration) video.currentTime = startTime;
+          }, { once: true });
+        }
         if (!video.getAttribute('src') && video.dataset.src) {
           video.src = video.dataset.src;
           video.load();
@@ -2921,6 +2963,9 @@ function setupDramaSlideGestures(slide, drama, ep, idx) {
     video.addEventListener('timeupdate', () => {
       if (isScrubbing) return;
       const cur = video.currentTime;
+      if (currentPlayingDrama === drama && currentReelEpisodeIndex === idx && !dramaReelModal.classList.contains('hidden')) {
+        saveVideoHistory(drama, idx, cur);
+      }
       const dur = video.duration || 1;
       if (progressFill) progressFill.style.width = `${(cur / dur) * 100}%`;
       if (timeNowEl) timeNowEl.textContent = formatTime(cur);
@@ -3171,7 +3216,9 @@ function setupDramaReelObserver() {
           if (v !== video && !v.paused) v.pause();
         });
 
+        const episodeChanged = currentReelEpisodeIndex !== idx;
         currentReelEpisodeIndex = idx;
+        if (episodeChanged) saveVideoHistory(currentPlayingDrama, idx, 0, true);
         currentPlayingDramaVideo = video;
         updateReelEpBadge(idx);
         syncDramaSlideSources(idx);
@@ -3298,6 +3345,11 @@ function renderReelSheetGrid() {
 
 function closeDramaReel() {
   triggerHaptic('light');
+  if (currentPlayingDrama && !dramaReelModal.classList.contains('hidden')) {
+    const activeVideo = dramaEpisodesReel.children[currentReelEpisodeIndex]?.querySelector('video');
+    const previous = historyEntries.find(item => item.id === currentPlayingDrama.id && item.episodeIndex === currentReelEpisodeIndex);
+    saveVideoHistory(currentPlayingDrama, currentReelEpisodeIndex, activeVideo?.currentTime || previous?.timeSec || 0, true);
+  }
   clearTimeout(reelScrollPlayTimeout);
   hydratedDramaSlideIndices.clear();
   currentPlayingDramaVideo = null;
@@ -3578,6 +3630,7 @@ function playLandscapeEpisode(epIdx, startTime = 0) {
   if (!ep) return;
 
   currentLandscapeEpIndex = epIdx;
+  saveVideoHistory(activeDrama, epIdx, startTime, true);
   landscapeDramaTitle.textContent = activeDrama.title;
   if (landscapeAdultBadge) {
     landscapeAdultBadge.classList.toggle('hidden', !isAdult18Item(activeDrama));
@@ -3661,6 +3714,10 @@ function closeLandscapeTheater() {
   dramaLandscapeTheater.classList.remove('landscape-controls-hidden');
   if (landscapeSpeedBadge) landscapeSpeedBadge.classList.add('hidden');
   const savedTime = landscapeVideo ? landscapeVideo.currentTime : 0;
+  if (currentLandscapeDrama) {
+    const previous = historyEntries.find(item => item.id === currentLandscapeDrama.id && item.episodeIndex === currentLandscapeEpIndex);
+    saveVideoHistory(currentLandscapeDrama, currentLandscapeEpIndex, savedTime || previous?.timeSec || 0, true);
+  }
   if (landscapeVideo) {
     landscapeVideo.playbackRate = 1.0;
     landscapeVideo.pause();
@@ -4537,16 +4594,23 @@ function openComicReader(comic, chapterIdx = 0, pageIdx = 0) {
   renderCurrentComicChapter();
   showComicReaderControls();
 
-  // Ensure scroll is pinned at top after render, then release initialization gate
+  const resumePageIndex = currentComicPageIndex;
+  // Keep the restored page in view while the initial lazy images settle.
   requestAnimationFrame(() => {
-    if (comicWebtoonContainer) comicWebtoonContainer.scrollTop = 0;
+    if (activeComic === comic && comicReaderMode === 'webtoon' && resumePageIndex > 0) {
+      comicWebtoonContainer?.querySelector(`div[data-page-index="${resumePageIndex}"]`)?.scrollIntoView({ behavior: 'instant', block: 'start' });
+    }
     setTimeout(() => {
+      if (activeComic === comic && comicReaderMode === 'webtoon' && resumePageIndex > 0) {
+        comicWebtoonContainer?.querySelector(`div[data-page-index="${resumePageIndex}"]`)?.scrollIntoView({ behavior: 'instant', block: 'start' });
+      }
       isComicInitializing = false;
     }, 400);
   });
 }
 
 function closeComicReader() {
+  saveComicHistory(true);
   isComicInitializing = true;
   if (comicScrollRaf) {
     cancelAnimationFrame(comicScrollRaf);
@@ -4628,6 +4692,7 @@ function renderCurrentComicChapter() {
   const isPdf = chapter.is_pdf || activeComic.is_pdf;
 
   if (isPdf) {
+    saveComicHistory(true);
     if (comicPdfContainer) comicPdfContainer.classList.remove('hidden');
     if (comicWebtoonContainer) comicWebtoonContainer.classList.add('hidden');
     if (comicSwapContainer) comicSwapContainer.classList.add('hidden');
@@ -4661,6 +4726,7 @@ function renderCurrentComicChapter() {
   const totalPages = pages.length;
 
   if (totalPages === 0) {
+    saveComicHistory(true);
     if (comicWebtoonContainer) {
       comicWebtoonContainer.classList.remove('hidden');
       const directTargetId = chapter.file_id || chapter.folder_id || activeComic.folder_id || activeComic.cover_file_id || '';
@@ -4706,6 +4772,7 @@ function renderCurrentComicChapter() {
   if (comicPageSlider) comicPageSlider.parentElement.classList.remove('hidden');
 
   currentComicPageIndex = Math.max(0, Math.min(currentComicPageIndex, Math.max(0, totalPages - 1)));
+  saveComicHistory(true);
 
   if (comicPageTotal) comicPageTotal.textContent = `/ ${totalPages}`;
   if (comicPageNow) comicPageNow.textContent = `Hal. ${currentComicPageIndex + 1}`;
@@ -4931,6 +4998,7 @@ function onComicWebtoonScroll() {
 
     if (activeIdx !== currentComicPageIndex && activeIdx >= 0 && activeIdx < pages.length) {
       currentComicPageIndex = activeIdx;
+      saveComicHistory();
       if (comicPageNow) comicPageNow.textContent = `Hal. ${activeIdx + 1}`;
       if (comicPageSlider) comicPageSlider.value = String(activeIdx + 1);
     }
@@ -4984,6 +5052,7 @@ function renderSwapPage(pages) {
 
   if (comicPageNow) comicPageNow.textContent = `Hal. ${currentComicPageIndex + 1}`;
   if (comicPageSlider) comicPageSlider.value = String(currentComicPageIndex + 1);
+  saveComicHistory();
   if (comicPrevPageBtn) comicPrevPageBtn.disabled = currentComicPageIndex <= 0 && currentComicChapterIndex <= 0;
   if (comicNextPageBtn) {
     const totalChapters = activeComic?.chapters?.length || 1;
@@ -5002,6 +5071,7 @@ function prevComicPage() {
       targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       if (comicPageNow) comicPageNow.textContent = `Hal. ${currentComicPageIndex + 1}`;
       if (comicPageSlider) comicPageSlider.value = String(currentComicPageIndex + 1);
+      saveComicHistory();
       triggerHaptic('light');
     } else if (currentComicChapterIndex > 0) {
       goToPrevComicChapter();
@@ -5021,6 +5091,7 @@ function nextComicPage() {
       targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       if (comicPageNow) comicPageNow.textContent = `Hal. ${currentComicPageIndex + 1}`;
       if (comicPageSlider) comicPageSlider.value = String(currentComicPageIndex + 1);
+      saveComicHistory();
       triggerHaptic('light');
     } else if (currentComicChapterIndex < (activeComic?.chapters?.length || 1) - 1) {
       goToNextComicChapter();
@@ -5250,6 +5321,76 @@ function switchView(viewName) {
   }
 }
 
+const historySheet = document.getElementById('history-sheet');
+const historyList = document.getElementById('history-list');
+const historyTitle = document.getElementById('history-title');
+let historyTrigger = null;
+
+function closeHistorySheet() {
+  historySheet?.classList.add('hidden');
+  historyTrigger?.focus();
+  historyTrigger = null;
+}
+
+function openHistorySheet(kind, trigger) {
+  const names = { drama: 'Riwayat Drama', adult18: 'Riwayat 18+', comic: 'Riwayat Komik' };
+  if (!names[kind] || !historySheet || !historyList) return;
+  historyTrigger = trigger;
+  historyTitle.textContent = names[kind];
+  historyList.innerHTML = '';
+  const catalog = kind === 'comic' ? allComics : kind === 'adult18' ? allAdultVideos : allDramas;
+  const items = window.AppVideoHistory.forKind(historyEntries, kind)
+    .map(entry => ({ entry, item: catalog.find(candidate => candidate.id === entry.id) }))
+    .filter(row => row.item);
+
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'py-12 text-center text-sm text-zinc-400';
+    empty.textContent = kind === 'comic' ? 'Belum ada komik yang dibaca.' : 'Belum ada video yang ditonton.';
+    historyList.appendChild(empty);
+  }
+
+  items.forEach(({ entry, item }) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'w-full flex items-center gap-3 p-2.5 rounded-2xl border border-zinc-800 bg-zinc-900 text-left hover:border-zinc-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400';
+    const image = document.createElement('img');
+    image.src = kind === 'comic' ? thumbUrl(item.cover_file_id) : item.poster;
+    image.alt = '';
+    image.loading = 'lazy';
+    image.className = 'w-12 h-16 rounded-lg object-cover bg-zinc-800 shrink-0';
+    const info = document.createElement('span');
+    info.className = 'min-w-0 flex-1';
+    const title = document.createElement('span');
+    title.className = 'block text-xs font-bold text-white line-clamp-2';
+    title.textContent = item.title;
+    const chapter = item.chapters?.[entry.chapterIndex];
+    const position = kind === 'comic'
+      ? `Ch. ${entry.chapterIndex + 1}${chapter?.is_pdf ? ' · PDF' : ` · Hal. ${entry.pageIndex + 1}`}`
+      : `${item.total_episodes === 1 ? 'Video' : `Ep. ${entry.episodeIndex + 1}`} · ${formatTime(entry.timeSec)}`;
+    const progress = document.createElement('span');
+    progress.className = `block mt-1 text-[11px] font-semibold ${kind === 'comic' ? 'text-emerald-400' : kind === 'adult18' ? 'text-rose-400' : 'text-amber-400'}`;
+    progress.textContent = position;
+    const date = document.createElement('span');
+    date.className = 'block mt-0.5 text-[10px] text-zinc-500';
+    date.textContent = new Date(entry.updatedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+    info.append(title, progress, date);
+    button.append(image, info);
+    button.onclick = () => {
+      closeHistorySheet();
+      if (kind === 'comic') {
+        openComicReader(item, entry.chapterIndex, entry.pageIndex);
+      } else {
+        openDramaReel(item, Math.min(entry.episodeIndex, item.episodes.length - 1), entry.timeSec);
+      }
+    };
+    historyList.appendChild(button);
+  });
+
+  historySheet.classList.remove('hidden');
+  document.getElementById('close-history-btn')?.focus();
+}
+
 // ============================================================
 // GLOBAL AUDIO UNMUTE & AUTOPLAY FIX
 // ============================================================
@@ -5474,7 +5615,7 @@ function buildUserSyncData() {
 
   return {
     app: 'appVideo',
-    version: 2,
+    version: 3,
     user_email: currentUser?.email || '',
     user_name: currentUser?.name || 'Pengguna appVideo',
     avatar: currentUser?.avatar || '',
@@ -5485,7 +5626,8 @@ function buildUserSyncData() {
     saved_shorts: [...savedShortIds],
     saved_dramas: [...savedDramaIds],
     liked_episodes: [...likedEpisodeKeys],
-    custom_collections: cleanCollections
+    custom_collections: cleanCollections,
+    history: historyEntries
   };
 }
 
@@ -5523,7 +5665,8 @@ function sanitizeSyncPayload(raw) {
     saved_shorts: strList(raw.saved_shorts ?? raw.ss),
     saved_dramas: strList(raw.saved_dramas ?? raw.sd),
     liked_episodes: strList(raw.liked_episodes ?? raw.le),
-    custom_collections
+    custom_collections,
+    history: window.AppVideoHistory.sanitize(raw.history)
   };
 }
 
@@ -5554,6 +5697,7 @@ function saveStorageWithoutSyncLoop() {
   localStorage.setItem('teleshorts_saved_dramas', JSON.stringify([...savedDramaIds]));
   localStorage.setItem('teleshorts_liked_episodes', JSON.stringify([...likedEpisodeKeys]));
   localStorage.setItem('teleshorts_custom_collections', JSON.stringify(customCollections));
+  localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(historyEntries));
 }
 
 function refreshAllSyncedViews() {
@@ -5562,6 +5706,10 @@ function refreshAllSyncedViews() {
   filterAndRenderAdult18();
   if (activeView === 'profile') renderProfileContent();
   updateGoogleSyncUI();
+  if (historySheet && !historySheet.classList.contains('hidden') && activeView !== 'shorts') {
+    const kind = activeView === 'adult18' ? 'adult18' : activeView === 'comic' ? 'comic' : 'drama';
+    openHistorySheet(kind, historyTrigger);
+  }
 }
 
 function applySanitizedSyncData(parsed, merge = true) {
@@ -5577,12 +5725,14 @@ function applySanitizedSyncData(parsed, merge = true) {
       isDefault: true,
       createdAt: 0
     }];
+    historyEntries = [];
   }
 
   parsed.liked_videos.forEach(id => likedVideoIds.add(id));
   parsed.saved_shorts.forEach(id => savedShortIds.add(id));
   parsed.saved_dramas.forEach(id => savedDramaIds.add(id));
   parsed.liked_episodes.forEach(key => likedEpisodeKeys.add(key));
+  historyEntries = window.AppVideoHistory.merge(historyEntries, parsed.history);
 
   if (parsed.custom_collections.length > 0) {
     customCollections = mergeCollectionsList(customCollections, parsed.custom_collections);
@@ -5804,7 +5954,7 @@ function handleEmailLogin(email, name = '', avatar = '') {
       applySanitizedSyncData(parsed, !switchingAccounts);
     } catch (e) {}
   } else if (switchingAccounts) {
-    applySanitizedSyncData({ liked_videos: [], saved_shorts: [], saved_dramas: [], liked_episodes: [], custom_collections: [] }, false);
+    applySanitizedSyncData({ liked_videos: [], saved_shorts: [], saved_dramas: [], liked_episodes: [], custom_collections: [], history: [] }, false);
   } else {
     saveStorageWithoutSyncLoop();
   }
@@ -5825,6 +5975,15 @@ function handleGoogleLoginSuccess(email, name = '', avatar = '') {
 // 6. EVENT LISTENERS
 // ============================================================
 function setupEvents() {
+  for (const [kind, id] of [['drama', 'drama-history-btn'], ['adult18', 'adult18-history-btn'], ['comic', 'comic-history-btn']]) {
+    const button = document.getElementById(id);
+    if (button) button.onclick = () => openHistorySheet(kind, button);
+  }
+  const closeHistoryBtn = document.getElementById('close-history-btn');
+  if (closeHistoryBtn) closeHistoryBtn.onclick = closeHistorySheet;
+  if (historySheet) historySheet.onclick = event => {
+    if (event.target === historySheet) closeHistorySheet();
+  };
   // Navigation
   navBtnShorts.onclick = () => switchView('shorts');
   if (navBtnComic) navBtnComic.onclick = () => switchView('comic');
@@ -5902,6 +6061,7 @@ function setupEvents() {
       const pageNum = parseInt(e.target.value, 10);
       const targetIdx = Math.max(0, pageNum - 1);
       currentComicPageIndex = targetIdx;
+      saveComicHistory();
       if (comicPageNow) comicPageNow.textContent = `Hal. ${pageNum}`;
 
       if (comicReaderMode === 'webtoon') {
@@ -6491,6 +6651,9 @@ function setupEvents() {
       landscapeVideo.addEventListener('timeupdate', () => {
         if (isLandscapeScrubbing || !landscapeVideo.duration) return;
         const cur = landscapeVideo.currentTime;
+        if (currentLandscapeDrama && !dramaLandscapeTheater.classList.contains('hidden')) {
+          saveVideoHistory(currentLandscapeDrama, currentLandscapeEpIndex, cur);
+        }
         const dur = landscapeVideo.duration;
         const pct = (cur / dur) * 100;
         if (landscapeProgressFill) landscapeProgressFill.style.width = `${pct}%`;
@@ -6821,6 +6984,7 @@ function setupEvents() {
   document.addEventListener('keydown', (e) => {
     // Escape key closes topmost open sheet/modal/drawer
     if (e.key === 'Escape') {
+      if (historySheet && !historySheet.classList.contains('hidden')) { closeHistorySheet(); return; }
       const modalCreate = document.getElementById('modal-create-collection');
       const modalManage = document.getElementById('modal-manage-collections');
       const sortSheet = document.getElementById('drama-sort-sheet');
