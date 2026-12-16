@@ -4803,6 +4803,7 @@ function renderWebtoonPages(pages) {
   }
 
   const frag = document.createDocumentFragment();
+  const pageWrappers = [];
   pages.forEach((p, idx) => {
     const pageId = typeof p === 'string' ? p : p.id;
     const pageWrapper = document.createElement('div');
@@ -4812,8 +4813,9 @@ function renderWebtoonPages(pages) {
     pageWrapper.style.containIntrinsicSize = '720px 800px';
     pageWrapper.dataset.pageIndex = String(idx);
     pageWrapper.dataset.pageId = pageId;
-    if (idx < 2 || !comicWebtoonObserver) mountWebtoonPage(pageWrapper);
-    comicWebtoonObserver?.observe(pageWrapper);
+    // Resume near the saved page without requesting the chapter's first images.
+    if (!comicWebtoonObserver || Math.abs(idx - currentComicPageIndex) <= 1) mountWebtoonPage(pageWrapper);
+    pageWrappers.push(pageWrapper);
     frag.appendChild(pageWrapper);
   });
 
@@ -4860,6 +4862,13 @@ function renderWebtoonPages(pages) {
   }
 
   comicWebtoonContainer.appendChild(frag);
+
+  // Position the reader before observation so distant pages never enter the
+  // initial preload window during a history resume.
+  if (currentComicPageIndex > 0) {
+    pageWrappers[currentComicPageIndex]?.scrollIntoView({ behavior: 'auto', block: 'start' });
+  }
+  pageWrappers.forEach(wrapper => comicWebtoonObserver?.observe(wrapper));
 
   // Scroll to current page if > 0
   if (currentComicPageIndex > 0) {
@@ -4912,20 +4921,13 @@ function onComicWebtoonScroll() {
 }
 
 function preloadSwapAdjacentPages(pages, currentIdx) {
-  if (!pages || !pages.length) return;
+  if (!pages || !pages.length || navigator.connection?.saveData) return;
   const nextP = pages[currentIdx + 1];
   if (nextP) {
     const nextId = typeof nextP === 'string' ? nextP : nextP.id;
     const nextImg = new Image();
     nextImg.referrerPolicy = 'no-referrer';
     nextImg.src = `https://lh3.googleusercontent.com/d/${nextId}=w1200`;
-  }
-  const prevP = pages[currentIdx - 1];
-  if (prevP) {
-    const prevId = typeof prevP === 'string' ? prevP : prevP.id;
-    const prevImg = new Image();
-    prevImg.referrerPolicy = 'no-referrer';
-    prevImg.src = `https://lh3.googleusercontent.com/d/${prevId}=w1200`;
   }
 }
 
@@ -4939,6 +4941,7 @@ function renderSwapPage(pages) {
   if (!page || !comicSwapCurrentImg) return;
 
   const pageId = typeof page === 'string' ? page : page.id;
+  const pageIndex = currentComicPageIndex;
   comicSwapCurrentImg.referrerPolicy = 'no-referrer';
   const imgUrl = `https://lh3.googleusercontent.com/d/${pageId}=w1200`;
   const fallbackUrl = `https://drive.google.com/thumbnail?id=${pageId}&sz=w1200`;
@@ -4946,6 +4949,11 @@ function renderSwapPage(pages) {
   comicSwapCurrentImg.classList.add('opacity-40');
   comicSwapCurrentImg.onload = () => {
     comicSwapCurrentImg.classList.remove('opacity-40');
+    // Give the visible page first use of the connection and decoder.
+    if (activeComic?.chapters?.[currentComicChapterIndex]?.pages === pages &&
+        currentComicPageIndex === pageIndex) {
+      preloadSwapAdjacentPages(pages, pageIndex);
+    }
   };
   comicSwapCurrentImg.src = imgUrl;
   comicSwapCurrentImg.onerror = () => {
@@ -4965,8 +4973,6 @@ function renderSwapPage(pages) {
     comicNextPageBtn.disabled = currentComicPageIndex >= pages.length - 1 && currentComicChapterIndex >= totalChapters - 1;
   }
 
-  // Preload next and prev pages for zero latency page turning
-  preloadSwapAdjacentPages(pages, currentComicPageIndex);
 }
 
 function prevComicPage() {
